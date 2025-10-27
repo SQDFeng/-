@@ -1,4 +1,5 @@
 用的群辉，所以是直接把index.php用File Station丢进docker/xiaomi_step_api文件夹里，相对路径是DS设备型号/docker/xiaomi_step_api，绝对路径是/volume1/docker/xiaomi_step_api，同时创建cache文件夹，/docker/xiaomi_step_api/cache。
+
 群辉是直接ssh连接上去切换root安装
 docker安装命令是
 # 使用ARM优化的PHP镜像
