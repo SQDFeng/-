@@ -14,7 +14,7 @@
  */
 
 // 接口访问令牌配置
-define('API_TOKEN', '147369');
+define('API_TOKEN', '114514');
 
 // 在输出任何内容之前设置header
 header('Content-Type: application/json; charset=utf-8');
