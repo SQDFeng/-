@@ -9,6 +9,7 @@ docker run -d \
   -v /volume1/docker/xiaomi_step_api:/var/www/html \
   --restart unless-stopped \
   arm64v8/php:8.2-apache
+  
 注意架构版本，否则可能安装不成功，uname -m来查询，我是aarch64所以用这个版本。
 
 可能遇到文件夹权限不足
