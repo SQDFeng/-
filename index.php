@@ -501,7 +501,7 @@ $responseData = [
     "timestamp" => date("Y-m-d H:i:s"),
     "account" => maskAccountInfo($accountName),
     "target_steps" => $stepTarget,
-    "sync_status" => $operationStatus ? "success" : "failed",
+    "status" => $operationStatus ? "success" : "failed",
     "result_info" => $resultMessage
 ];
 
