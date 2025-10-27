@@ -22,8 +22,8 @@ logger = logging.getLogger(__name__)
 
 # 多账号配置
 ACCOUNTS = [
-    {"username": "49476614@qq.com", "password": "lh13971338733"},
-    {"username": "18672397297", "password": "199375ying"},
+    {"username": "账号1", "password": "密码1"},
+    {"username": "账号2", "password": "密码2"},
 ]
 
 # 步数范围配置
