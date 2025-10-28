@@ -18,6 +18,9 @@ if (!isset($_GET['token']) || $_GET['token'] !== $token) {
 
 date_default_timezone_set('Asia/Shanghai');
 
+// 代理配置文件路径 - 可在此修改代理文件路径
+$proxyFile = __DIR__ . '/proxy_list.txt';
+
 // 从 POST 获取参数，否则从 GET 获取
 function param($key, $default = '') {
     return isset($_POST[$key]) ? trim($_POST[$key]) : (isset($_GET[$key]) ? trim($_GET[$key]) : $default);
@@ -44,6 +47,72 @@ function getSafeFilename($username) {
     return $safeName;
 }
 
+// 读取代理列表
+function readProxyList($proxyFile) {
+    $proxies = [];
+    
+    if (!file_exists($proxyFile)) {
+        return $proxies;
+    }
+    
+    $content = file_get_contents($proxyFile);
+    if ($content === false) {
+        return $proxies;
+    }
+    
+    $lines = explode("\n", $content);
+    foreach ($lines as $line) {
+        $line = trim($line);
+        if (!empty($line) && !str_starts_with($line, '#')) {
+            // 确保代理格式正确
+            if (preg_match('/^(\d+\.\d+\.\d+\.\d+:\d+)$/', $line)) {
+                $proxies[] = [
+                    'address' => $line,
+                    'last_used' => 0,
+                    'fail_count' => 0,
+                    'success_count' => 0
+                ];
+            }
+        }
+    }
+    
+    return $proxies;
+}
+
+// 智能选择代理
+function getRandomProxy(&$proxies) {
+    if (empty($proxies)) {
+        return null;
+    }
+    
+    // 过滤掉最近失败次数过多的代理
+    $availableProxies = array_filter($proxies, function($proxy) {
+        return $proxy['fail_count'] < 3; // 连续失败3次以上的代理暂时不用
+    });
+    
+    if (empty($availableProxies)) {
+        // 所有代理都失败次数过多，重置计数
+        foreach ($proxies as &$proxy) {
+            $proxy['fail_count'] = 0;
+        }
+        $availableProxies = $proxies;
+    }
+    
+    // 优先选择成功次数多的代理
+    usort($availableProxies, function($a, $b) {
+        $scoreA = $a['success_count'] - $a['fail_count'];
+        $scoreB = $b['success_count'] - $b['fail_count'];
+        return $scoreB - $scoreA;
+    });
+    
+    // 选择前30%中的随机一个
+    $topCount = max(1, intval(count($availableProxies) * 0.3));
+    $topProxies = array_slice($availableProxies, 0, $topCount);
+    $selectedIndex = array_rand($topProxies);
+    
+    return $topProxies[$selectedIndex]['address'];
+}
+
 class MiMotionRunner {
     private $user;
     private $password;
@@ -51,8 +120,10 @@ class MiMotionRunner {
     public $invalid = false;
     private $cacheDir = __DIR__ . '/cache/'; // 缓存目录，可自定义
     private $cacheFile;
+    private $proxyList = [];
+    public $currentProxy = null;
 
-    function __construct($user, $passwd) {
+    function __construct($user, $passwd, $proxyList = []) {
         if (!$user || !$passwd) {
             $this->invalid = true;
             $this->logStr .= "用户名或密码填写有误！\n";
@@ -60,6 +131,7 @@ class MiMotionRunner {
         }
         $this->user = $user;
         $this->password = $passwd;
+        $this->proxyList = $proxyList;
 
         if (!is_dir($this->cacheDir)) {
             mkdir($this->cacheDir, 0755, true);
@@ -68,7 +140,25 @@ class MiMotionRunner {
         $this->cacheFile = $this->cacheDir . getSafeFilename($user) . '.txt';
     }
 
-	// 读取缓存
+    // 更新代理状态
+    private function updateProxyStatus($proxy, $success) {
+        if (!$proxy) return;
+        
+        foreach ($this->proxyList as &$proxyItem) {
+            if ($proxyItem['address'] === $proxy) {
+                if ($success) {
+                    $proxyItem['success_count']++;
+                    $proxyItem['fail_count'] = 0; // 成功时重置失败计数
+                } else {
+                    $proxyItem['fail_count']++;
+                }
+                $proxyItem['last_used'] = time();
+                break;
+            }
+        }
+    }
+
+    // 读取缓存
     private function readCache() {
         if (!file_exists($this->cacheFile)) {
             return null;
@@ -98,7 +188,7 @@ class MiMotionRunner {
         }
     }
 
-	// 写入缓存
+    // 写入缓存
     private function writeCache($access, $third_name) {
         $cacheData = [
             'access' => $access,
@@ -136,7 +226,7 @@ class MiMotionRunner {
         }
     }
 
-	// 清除缓存
+    // 清除缓存
     private function clearCache() {
         if (file_exists($this->cacheFile)) {
             unlink($this->cacheFile);
@@ -151,39 +241,88 @@ class MiMotionRunner {
     }
 
     private function curl($url, $data = null, $app_token = null, $ekv = false) {
-        $ch = curl_init();
-        curl_setopt($ch, CURLOPT_URL, $url);
-        $httpheader[] = "Accept: application/json";
-        $httpheader[] = "Accept-Language: zh-CN,zh;q=0.8";
-        $httpheader[] = "Connection: keep-alive";
-        if ($ekv) $httpheader[] = "x-hm-ekv: 1";
-        $httpheader[] = "app_name: com.xiaomi.hm.health";
-        $httpheader[] = "appname: com.xiaomi.hm.health";
-        $httpheader[] = "appplatform: android_phone";
-        if ($app_token) {
-            $httpheader[] = "apptoken: " . $app_token;
-        }
-        curl_setopt($ch, CURLOPT_HTTPHEADER, $httpheader);
-        if ($data) {
-            if (is_array($data)) $data = http_build_query($data);
-            curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
-            curl_setopt($ch, CURLOPT_POST, 1);
-        }
-        curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
-        curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
-        curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
-        curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
-        curl_setopt($ch, CURLOPT_USERAGENT, 'MiFit6.14.0 (OPD2413; Android 15; Density/2.625)');
-        curl_setopt($ch, CURLOPT_HEADER, 1);
-        $ret = curl_exec($ch);
-        $headerSize = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
-        $header = substr($ret, 0, $headerSize);
-        $body = substr($ret, $headerSize);
-        $ret = array();
-        $ret['header'] = $header;
-        $ret['body'] = $body;
-        curl_close($ch);
-        return $ret;
+        $maxRetries = 3; // 最大重试次数
+        $retryCount = 0;
+        $lastError = '';
+        
+        do {
+            // 智能选择代理（如果可用）
+            $this->currentProxy = getRandomProxy($this->proxyList);
+            
+            $ch = curl_init();
+            curl_setopt($ch, CURLOPT_URL, $url);
+            $httpheader[] = "Accept: application/json";
+            $httpheader[] = "Accept-Language: zh-CN,zh;q=0.8";
+            $httpheader[] = "Connection: keep-alive";
+            if ($ekv) $httpheader[] = "x-hm-ekv: 1";
+            $httpheader[] = "app_name: com.xiaomi.hm.health";
+            $httpheader[] = "appname: com.xiaomi.hm.health";
+            $httpheader[] = "appplatform: android_phone";
+            if ($app_token) {
+                $httpheader[] = "apptoken: " . $app_token;
+            }
+            curl_setopt($ch, CURLOPT_HTTPHEADER, $httpheader);
+            
+            // 设置代理（如果有）
+            if ($this->currentProxy) {
+                curl_setopt($ch, CURLOPT_PROXY, $this->currentProxy);
+                curl_setopt($ch, CURLOPT_PROXYTYPE, CURLPROXY_HTTP);
+                curl_setopt($ch, CURLOPT_TIMEOUT, 15);
+                curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+            } else {
+                curl_setopt($ch, CURLOPT_CONNECTTIMEOUT, 10);
+            }
+            
+            if ($data) {
+                if (is_array($data)) $data = http_build_query($data);
+                curl_setopt($ch, CURLOPT_POSTFIELDS, $data);
+                curl_setopt($ch, CURLOPT_POST, 1);
+            }
+            curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+            curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, false);
+            curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
+            curl_setopt($ch, CURLOPT_USERAGENT, 'MiFit6.14.0 (OPD2413; Android 15; Density/2.625)');
+            curl_setopt($ch, CURLOPT_HEADER, 1);
+            
+            $ret = curl_exec($ch);
+            $curlError = curl_error($ch);
+            $curlErrno = curl_errno($ch);
+            
+            if ($ret === false) {
+                // 请求失败
+                $lastError = "cURL Error ($curlErrno): $curlError";
+                
+                // 更新代理失败计数
+                $this->updateProxyStatus($this->currentProxy, false);
+                
+                $retryCount++;
+                
+                // 最后一次重试时尝试直连
+                if ($retryCount >= $maxRetries && $this->currentProxy) {
+                    $this->currentProxy = null;
+                    $retryCount++; // 增加计数以避免无限循环
+                    continue;
+                }
+            } else {
+                // 请求成功，更新代理成功计数
+                $this->updateProxyStatus($this->currentProxy, true);
+                $headerSize = curl_getinfo($ch, CURLINFO_HEADER_SIZE);
+                $header = substr($ret, 0, $headerSize);
+                $body = substr($ret, $headerSize);
+                curl_close($ch);
+                
+                $ret = array();
+                $ret['header'] = $header;
+                $ret['body'] = $body;
+                return $ret;
+            }
+            
+            curl_close($ch);
+            
+        } while ($retryCount <= $maxRetries);
+        
+        // 所有重试都失败
+        throw new Exception("请求失败: " . $lastError);
     }
 
     private function getAccess($username, $password) {
@@ -265,7 +404,18 @@ class MiMotionRunner {
     public function loginAndPostStep($step) {
         if ($this->invalid) return ["账号或密码配置有误", false];
         
+        // 首先尝试使用代理
         list($token, $userid) = $this->login();
+        
+        // 如果代理登录失败，尝试直连
+        if (!$token && !empty($this->proxyList)) {
+            $this->logStr .= "代理登录失败，尝试直连...\n";
+            $backupProxyList = $this->proxyList;
+            $this->proxyList = []; // 清空代理列表强制直连
+            list($token, $userid) = $this->login();
+            $this->proxyList = $backupProxyList; // 恢复代理列表
+        }
+        
         if (!$token) return ["登录失败！", false];
 
         try {
@@ -308,7 +458,10 @@ if (!$user || !$pwd || !$step) {
     exit;
 }
 
-$runner = new MiMotionRunner($user, $pwd);
+// 读取代理列表
+$proxyList = readProxyList($proxyFile);
+
+$runner = new MiMotionRunner($user, $pwd, $proxyList);
 list($msg, $success) = $runner->loginAndPostStep($step);
 
 $output = [
@@ -316,7 +469,8 @@ $output = [
     "user" => desensitizeUserName($user),
     "step" => $step,
     "status" => $success ? "success" : "failed",
-    "message" => $msg
+    "message" => $msg,
+    "proxy_used" => $runner->currentProxy ? $runner->currentProxy : "direct"
 ];
 
 header('Content-Type: application/json; charset=utf-8');
